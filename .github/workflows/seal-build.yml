@@ -1,0 +1,88 @@
+name: seal-build
+
+# Upstream log4j 1.2 has no GitHub Actions CI. This workflow runs the project's
+# own Maven build (pom.xml): `mvn verify` compiles with -source/-target 1.4,
+# runs the Ant regression suite (tests/build.xml target runAll, wired into the
+# Maven test phase by maven-antrun-plugin) and packages the OSGi bundle jar.
+# Maven 3 / JDK 7 run inside the maven:3-jdk-7 image, which still compiles for
+# the 1.4 target the pom declares.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Space-separated tests/build.xml test targets (e.g. 'SocketServer Core'); empty runs the full runAll suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-jdk7-${{ hashFiles('pom.xml') }}
+          restore-keys: m2-jdk7-
+
+      - name: Cache Ant (test-filter runs only)
+        if: inputs.test-filter != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/apache-ant-1.9.16
+          key: ant-1.9.16-bin
+
+      - name: Download Ant (test-filter runs only)
+        if: inputs.test-filter != ''
+        run: |
+          [ -x ~/apache-ant-1.9.16/bin/ant ] || curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-1.9.16-bin.tar.gz | tar -xz -C ~
+
+      - name: Build and test
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          set -o pipefail
+          mkdir -p ~/.m2/repository
+          ANT_MOUNT=""
+          if [ -n "${TEST_FILTER}" ]; then
+            ANT_MOUNT="-v $HOME/apache-ant-1.9.16:/opt/ant"
+            CMD="mvn -B clean process-classes -Dmaven.site.skip=true \
+              && /opt/ant/bin/ant -f tests/build.xml -Dlog4j.jar=/workdir/target/classes \
+                   -Dproject.lib.home=/workdir/target -Dm2_repo=/root/.m2/repository ${TEST_FILTER} \
+              && mvn -B org.apache.felix:maven-bundle-plugin:2.1.0:bundle -Dmaven.site.skip=true"
+          else
+            CMD="mvn -B clean verify -Dmaven.site.skip=true"
+          fi
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD":/workdir -w /workdir \
+            -v "$HOME/.m2":/root/.m2 \
+            $ANT_MOUNT \
+            maven:3-jdk-7 bash -c "java -version && mvn -version && $CMD" 2>&1 | tee build.log
+
+      - name: Test summary
+        if: always()
+        run: |
+          echo "==================== log4j test summary ===================="
+          # Each suite: the plain formatter prints "Testsuite: <name>" followed by its
+          # "Tests run: N, Failures: F, Errors: E" line (printsummary repeats it; count once).
+          awk '/\[junit\] Testsuite: /{ sub(/.*Testsuite: /,""); suite=$0; want=1; next }
+               want && /\[junit\] Tests run: /{
+                 line=$0; sub(/.*Tests run: /,"Tests run: ",line);
+                 printf "%-55s %s\n", suite, line;
+                 gsub(",",""); sub(/.*Tests run: /,"Tests_run: ");
+                 n++; r+=$2; f+=$4; e+=$6; want=0
+               } END {
+                 printf "TOTAL: %d suites, tests run: %d, passed: %d, failures: %d, errors: %d\n", n, r, r-f-e, f, e
+               }' build.log
+          echo "Not run by runAll (not listed in tests/build.xml regression target): Socket (SocketAppenderTest), Syslog, NTEventLogAppender (Windows-only, if=is-windows)"
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: log4j-jar
+          path: target/log4j-1.2.17.jar
+          if-no-files-found: error
