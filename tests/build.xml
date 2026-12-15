@@ -177,7 +177,8 @@
                                      OptionConverter, BoundedFIFO,
                                      CyclicBuffer, OR,
                                      LevelMatchFilter, PatternParser, 
-                                     ErrorHandler,Rewrite, JNDIUtil, JMSAppender"/>
+                                     ErrorHandler,Rewrite, JNDIUtil, JMSAppender,
+                                     JMSSink"/>
 
   <!-- ================================================================= -->
   <!-- Longer unit tests                                                 -->
@@ -367,6 +368,15 @@
       <classpath refid="tests.classpath"/>
       <formatter type="plain" usefile="false" />
       <test name="org.apache.log4j.net.JMSAppenderTest" />
+    </junit>
+  </target>
+
+  <target name="JMSSink" depends="build">
+    <junit printsummary="yes" fork="yes"
+        haltonfailure="${haltonfailure}" dir="${basedir}">
+      <classpath refid="tests.classpath"/>
+      <formatter type="plain" usefile="false" />
+      <test name="org.apache.log4j.net.JMSSinkTest" />
     </junit>
   </target>
 
